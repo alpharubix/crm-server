@@ -16,6 +16,7 @@ from fastapi.responses import PlainTextResponse
 from src.whatsapp.cloud_api import meta_client
 from src.whatsapp.schemas import (
     BroadcastCampaignRequest,
+    RetryFailedMessagesRequest,
     SendTemplateMessageRequest,
     SendTextMessageRequest,
 )
@@ -534,6 +535,343 @@ async def send_broadcast_campaign(body: BroadcastCampaignRequest):
         )
 
     return result
+
+
+_retry_links_backfilled = False
+
+
+async def _backfill_retry_links() -> None:
+    """
+    Resends made before `retry_of` / `original_timestamp` existed are only linked
+    from the original's `retried_message_id`. Give those resends `retry_of` and the
+    original broadcast time, so date filters on the broadcast date still find
+    resends that failed later. Runs once per server process; new resends get both
+    fields at send time.
+    """
+    global _retry_links_backfilled
+    if _retry_links_backfilled:
+        return
+    db = whatsapp_service.repo.db
+    # Oldest first, so in a chain A -> B -> C, B gets A's time before C copies B's
+    first_ts: dict[str, object] = {}
+    async for orig in db.messages.find(
+        {"retried_message_id": {"$exists": True}},
+        {"_id": 1, "retried_message_id": 1, "original_timestamp": 1, "timestamp": 1, "created_at": 1},
+    ).sort("_id", 1):
+        oid_str = str(orig["_id"])
+        base_ts = (
+            first_ts.get(oid_str)
+            or orig.get("original_timestamp")
+            or orig.get("timestamp")
+            or orig.get("created_at")
+        )
+        try:
+            new_oid = ObjectId(orig["retried_message_id"])
+        except Exception:
+            continue
+        first_ts[str(new_oid)] = base_ts
+        await db.messages.update_one(
+            {"_id": new_oid, "original_timestamp": {"$exists": False}},
+            {"$set": {"retry_of": oid_str, "original_timestamp": base_ts}},
+        )
+    _retry_links_backfilled = True
+
+
+async def _retry_failed_message(message_id: str) -> dict:
+    """
+    Resend one failed outbound message (template or text) using the content stored
+    on the original document. Each failed message is resent at most once:
+    - it is claimed atomically, so a double click or two users retrying at once
+      can never send it twice;
+    - on success it is linked to the new message via `retried_message_id` and is
+      never retryable again. The new message is marked `retry_of`; if it fails too,
+      it can be retried by a LATER click (e.g. the next day), but never within the
+      same bulk run (see `max_id` in the bulk endpoint).
+    If Meta rejects the send request outright (nothing was sent), the claim is
+    released so it can be tried again later.
+    """
+    from src.database import utcnow
+
+    await _backfill_retry_links()
+
+    db = whatsapp_service.repo.db
+    try:
+        oid = ObjectId(message_id)
+    except Exception:
+        return {"id": message_id, "status": "failed", "error": "Invalid message id"}
+
+    claimed = await db.messages.find_one_and_update(
+        {
+            "_id": oid,
+            "direction": "outbound",
+            "status": {"$regex": "^failed$", "$options": "i"},
+            "retried_message_id": {"$exists": False},
+            "retry_claimed_at": {"$exists": False},
+        },
+        {"$set": {"retry_claimed_at": utcnow()}},
+    )
+    if not claimed:
+        existing = await db.messages.find_one(
+            {"_id": oid},
+            {"status": 1, "direction": 1, "retried_message_id": 1, "retry_claimed_at": 1, "retry_of": 1},
+        )
+        if not existing:
+            reason = "Message not found"
+        elif existing.get("retried_message_id"):
+            reason = "Already retried"
+        elif existing.get("retry_claimed_at"):
+            reason = "Retry already in progress"
+        else:
+            reason = "Only failed outbound messages can be retried"
+        return {"id": message_id, "status": "skipped", "error": reason}
+
+    msg_type = claimed.get("type")
+    content = claimed.get("content") or {}
+    phone = claimed.get("customer_wa_id")
+    phone_id = claimed.get("business_phone_number_id")
+
+    try:
+        if msg_type == "template" and content.get("template_name"):
+            saved_msg = await whatsapp_service.send_template_message(
+                recipient_phone=phone,
+                template_name=content["template_name"],
+                language_code=content.get("language"),
+                components=content.get("components") or None,
+                business_phone_number_id=phone_id,
+            )
+        elif msg_type == "text" and content.get("text"):
+            saved_msg = await whatsapp_service.send_text_message(
+                recipient_phone=phone,
+                text=content["text"],
+                business_phone_number_id=phone_id,
+            )
+        else:
+            raise ValueError(f"Retry not supported for message type '{msg_type}'")
+    except Exception as e:
+        await db.messages.update_one({"_id": oid}, {"$unset": {"retry_claimed_at": ""}})
+        logger.error(f"[RETRY ERROR] Message {message_id} | Phone: {phone} | Error: {e}")
+        return {"id": message_id, "status": "failed", "error": str(e)}
+
+    # Link the resend to its original and carry the original broadcast time, so a
+    # date filter on the broadcast date still finds this resend if it fails too
+    original_ts = (
+        claimed.get("original_timestamp") or claimed.get("timestamp") or claimed.get("created_at")
+    )
+    try:
+        await db.messages.update_one(
+            {"_id": ObjectId(str(saved_msg.get("_id")))},
+            {"$set": {"retry_of": message_id, "original_timestamp": original_ts}},
+        )
+    except Exception as e:
+        logger.error(f"[RETRY] Could not mark {saved_msg.get('_id')} as retry_of {message_id}: {e}")
+    saved_msg["retry_of"] = message_id
+
+    await db.messages.update_one(
+        {"_id": oid},
+        {
+            "$set": {
+                "retried_message_id": str(saved_msg.get("_id")),
+                "retried_at": utcnow(),
+            },
+            "$unset": {"retry_claimed_at": ""},
+        },
+    )
+    await ws_manager.broadcast(
+        {
+            "type": "new_message",
+            "message": saved_msg,
+            "conversation_id": str(saved_msg.get("conversation_id")),
+        }
+    )
+    return {
+        "id": message_id,
+        "status": "sent",
+        "new_message_id": str(saved_msg.get("_id")),
+        "wamid": saved_msg.get("wamid"),
+    }
+
+
+@inbox_router.post("/messages/{message_id}/retry")
+async def retry_failed_message(message_id: str):
+    """Resend a single failed outbound message."""
+    result = await _retry_failed_message(message_id)
+    if result["status"] == "skipped":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=result["error"])
+    if result["status"] == "failed":
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=result["error"])
+    return {"status": "success", "data": result}
+
+
+@inbox_router.post("/messages/retry-failed")
+async def retry_failed_messages(body: RetryFailedMessagesRequest):
+    """Resend several failed outbound messages, throttled like broadcast sends."""
+    import asyncio
+
+    results: list[dict] = []
+    for mid in dict.fromkeys(body.message_ids):  # de-dupe, keep order
+        results.append(await _retry_failed_message(mid))
+        await asyncio.sleep(0.06)
+
+    return {
+        "status": "success",
+        "total": len(results),
+        "sent": sum(1 for r in results if r["status"] == "sent"),
+        "failed": sum(1 for r in results if r["status"] == "failed"),
+        "skipped": sum(1 for r in results if r["status"] == "skipped"),
+        "details": results,
+    }
+
+
+# Meta error 131049: "This message was not delivered to maintain healthy ecosystem engagement."
+ECOSYSTEM_ENGAGEMENT_ERROR_FILTER: dict = {
+    "$or": [
+        {"error.code": 131049},
+        {"error.code": "131049"},
+        {"error.title": {"$regex": "healthy ecosystem engagement", "$options": "i"}},
+        {"error.message": {"$regex": "healthy ecosystem engagement", "$options": "i"}},
+    ]
+}
+
+
+def _ecosystem_retry_query(
+    after_id: str | None = None,
+    from_date: str | None = None,
+    to_date: str | None = None,
+    max_id: str | None = None,
+) -> dict:
+    # Same IST date parsing as the Broadcast Records list, so the retry covers
+    # exactly the rows the user sees for the selected timeline
+    from src.routers.tele_crm import parse_filter_datetime
+
+    conditions: list[dict] = [
+        {"direction": "outbound"},
+        {"status": {"$regex": "^failed$", "$options": "i"}},
+        {"type": {"$in": ["template", "text"]}},
+        {"retried_message_id": {"$exists": False}},
+        {"retry_claimed_at": {"$exists": False}},
+        ECOSYSTEM_ENGAGEMENT_ERROR_FILTER,
+    ]
+
+    range_filter: dict = {}
+    start_utc = parse_filter_datetime(from_date, is_end_of_day=False)
+    if start_utc:
+        range_filter["$gte"] = start_utc
+    end_utc = parse_filter_datetime(to_date, is_end_of_day=True)
+    if end_utc:
+        range_filter["$lte"] = end_utc
+    if range_filter:
+        conditions.append(
+            {
+                "$or": [
+                    {"timestamp": range_filter},
+                    {"created_at": range_filter},
+                    {"original_timestamp": range_filter},
+                ]
+            }
+        )
+
+    if after_id:
+        try:
+            conditions.append({"_id": {"$gt": ObjectId(after_id)}})
+        except Exception:
+            pass
+    if max_id:
+        # Snapshot upper bound: messages created after the run started (including the
+        # resends of this run, which may fail with 131049 again) are never picked up.
+        try:
+            conditions.append({"_id": {"$lte": ObjectId(max_id)}})
+        except Exception:
+            pass
+    return {"$and": conditions}
+
+
+@inbox_router.get("/messages/retry-failed/ecosystem-engagement/count")
+async def count_ecosystem_engagement_failures(
+    from_date: str | None = Query(default=None),
+    to_date: str | None = Query(default=None),
+):
+    """How many failed messages (error 131049) in the date range are still waiting to be resent."""
+    await _backfill_retry_links()
+    db = whatsapp_service.repo.db
+    total = await db.messages.count_documents(
+        _ecosystem_retry_query(from_date=from_date, to_date=to_date)
+    )
+    return {"status": "success", "count": total}
+
+
+@inbox_router.post("/messages/retry-failed/ecosystem-engagement")
+async def retry_ecosystem_engagement_failures(
+    limit: int = Query(default=50, ge=1, le=200),
+    after_id: str | None = Query(default=None),
+    from_date: str | None = Query(default=None),
+    to_date: str | None = Query(default=None),
+    max_id: str | None = Query(default=None),
+):
+    """
+    Resend only messages that failed with Meta error 131049 (healthy ecosystem
+    engagement) within the optional date range, across all pages. Processes one
+    batch per call, oldest first. The first call fixes the set of messages for the
+    run and returns it as `max_id`; call again with the returned `last_id` as
+    `after_id`, the same `max_id` and the same dates until `remaining` is 0.
+    """
+    import asyncio
+
+    await _backfill_retry_links()
+    db = whatsapp_service.repo.db
+
+    if not max_id:
+        newest = await db.messages.find_one(
+            _ecosystem_retry_query(None, from_date, to_date),
+            {"_id": 1},
+            sort=[("_id", -1)],
+        )
+        if not newest:
+            return {
+                "status": "success",
+                "processed": 0,
+                "sent": 0,
+                "failed": 0,
+                "skipped": 0,
+                "last_id": after_id,
+                "max_id": None,
+                "remaining": 0,
+                "details": [],
+            }
+        max_id = str(newest["_id"])
+
+    cursor = (
+        db.messages.find(
+            _ecosystem_retry_query(after_id, from_date, to_date, max_id), {"_id": 1}
+        )
+        .sort("_id", 1)
+        .limit(limit)
+    )
+    ids = [str(d["_id"]) async for d in cursor]
+
+    results: list[dict] = []
+    for mid in ids:
+        results.append(await _retry_failed_message(mid))
+        await asyncio.sleep(0.06)
+
+    last_id = ids[-1] if ids else after_id
+    remaining = (
+        await db.messages.count_documents(
+            _ecosystem_retry_query(last_id, from_date, to_date, max_id)
+        )
+        if ids
+        else 0
+    )
+    return {
+        "status": "success",
+        "processed": len(results),
+        "sent": sum(1 for r in results if r["status"] == "sent"),
+        "failed": sum(1 for r in results if r["status"] == "failed"),
+        "skipped": sum(1 for r in results if r["status"] == "skipped"),
+        "last_id": last_id,
+        "max_id": max_id,
+        "remaining": remaining,
+        "details": results,
+    }
 
 
 @inbox_router.get("/accounts/{account_id}/responses")

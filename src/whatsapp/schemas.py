@@ -165,3 +165,8 @@ class BroadcastCampaignRequest(BaseModel):
     language_code: str | None = None
     recipients: list[BroadcastRecipient]
     business_phone_number_id: str | None = None
+
+
+class RetryFailedMessagesRequest(BaseModel):
+    # Mongo _id values of failed outbound messages to resend
+    message_ids: list[str] = Field(min_length=1, max_length=500)

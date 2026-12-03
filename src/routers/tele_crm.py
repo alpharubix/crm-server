@@ -1136,6 +1136,10 @@ def get_broadcast_messages_list(
         default=None,
         description="End date or datetime (YYYY-MM-DD or YYYY-MM-DD HH:MM:SS)",
     ),
+    failure_reason: str | None = Query(
+        default=None,
+        description="Filter failed messages by reason: 'ecosystem_engagement' (Meta error 131049)",
+    ),
     db: Session = Depends(get_db),
     mongo_db: Database = Depends(get_mongodb),
 ):
@@ -1168,6 +1172,13 @@ def get_broadcast_messages_list(
         if status_filter and status_filter.strip().lower() not in ("all", ""):
             st_clean = status_filter.strip().lower()
             filter_conditions.append({"status": {"$regex": f"^{st_clean}$", "$options": "i"}})
+
+        # 3b. Failure reason filter
+        if (failure_reason or "").strip().lower() == "ecosystem_engagement":
+            from src.whatsapp.router import ECOSYSTEM_ENGAGEMENT_ERROR_FILTER
+
+            filter_conditions.append({"status": {"$regex": "^failed$", "$options": "i"}})
+            filter_conditions.append(ECOSYSTEM_ENGAGEMENT_ERROR_FILTER)
 
         # 4. Template & Interested Accounts / Responded Customers Filter
         active_template = template_filter.strip() if template_filter and template_filter.strip() not in ("all", "") else None
@@ -1416,12 +1427,14 @@ def get_broadcast_messages_list(
             created_at_filter["$lte"] = end_utc
 
         if created_at_filter:
-            # Check either timestamp or created_at
+            # Check timestamp or created_at; resends also match on the original
+            # broadcast time, so a broadcast date shows its later resends too
             filter_conditions.append(
                 {
                     "$or": [
                         {"timestamp": created_at_filter},
                         {"created_at": created_at_filter},
+                        {"original_timestamp": created_at_filter},
                     ]
                 }
             )
@@ -1667,6 +1680,11 @@ def get_broadcast_messages_list(
                     "status": clean_text(doc.get("status")) or "sent",
                     "status_history": doc.get("status_history") or [],
                     "error": error_details,
+                    "retried_message_id": clean_text(doc.get("retried_message_id")) or None,
+                    "retry_of": clean_text(doc.get("retry_of")) or None,
+                    "retried_at": doc["retried_at"].isoformat()
+                    if isinstance(doc.get("retried_at"), datetime)
+                    else None,
                     "media_id": media_id,
                     "mime_type": media_mime,
                     "created_at": created_at_str,

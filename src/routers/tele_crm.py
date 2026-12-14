@@ -15,6 +15,23 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Tele CRM"])
 
 
+# An account's state: the business premise address wins over the legacy column
+ACCOUNT_STATE_SQL = "COALESCE(NULLIF(a.business_premise_address->>'state', ''), a.state)"
+
+
+def phone10_sql(column: str) -> str:
+    """SQL for the last 10 digits of a stored phone number."""
+    return f"RIGHT(REGEXP_REPLACE({column}, '[^0-9]', '', 'g'), 10)"
+
+
+# Each contact linked to an account, one row per number (mobile and phone)
+CONTACT_PHONES_SQL = """
+    contacts_merged c
+    JOIN accounts_merged a ON a.id = c.account_id
+    CROSS JOIN LATERAL (VALUES (c.mobile), (c.phone)) AS v(raw)
+"""
+
+
 def clean_text(val: Any) -> str:
     s = str(val or "").strip()
     return "" if s.lower() in ("undefined", "null", "none") else s
@@ -1140,6 +1157,14 @@ def get_broadcast_messages_list(
         default=None,
         description="Filter failed messages by reason: 'ecosystem_engagement' (Meta error 131049)",
     ),
+    state: str | None = Query(
+        default=None,
+        description="Only messages whose phone matches a CRM account in this state",
+    ),
+    include_account_details: bool = Query(
+        default=False,
+        description="Add the matched CRM account's details to each record (used by export)",
+    ),
     db: Session = Depends(get_db),
     mongo_db: Database = Depends(get_mongodb),
 ):
@@ -1400,11 +1425,18 @@ def get_broadcast_messages_list(
 
             # Search in Postgres accounts_merged
             try:
-                acc_search_sql = text("""
-                    SELECT RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) AS phone_10
-                    FROM accounts_merged
-                    WHERE account_name ILIKE :search
-                    LIMIT 50
+                acc_search_sql = text(f"""
+                    (SELECT {phone10_sql("phone")} AS phone_10
+                     FROM accounts_merged
+                     WHERE account_name ILIKE :search
+                     LIMIT 50)
+                    UNION
+                    (SELECT {phone10_sql("v.raw")} AS phone_10
+                     FROM {CONTACT_PHONES_SQL}
+                     WHERE (a.account_name ILIKE :search
+                            OR CONCAT_WS(' ', c.first_name, c.last_name) ILIKE :search)
+                       AND {phone10_sql("v.raw")} <> ''
+                     LIMIT 50)
                 """)
                 acc_rows = db.execute(acc_search_sql, {"search": f"%{s}%"}).fetchall()
                 acc_p10s = [r.phone_10 for r in acc_rows if r.phone_10]
@@ -1438,6 +1470,35 @@ def get_broadcast_messages_list(
                     ]
                 }
             )
+
+        # 6b. State filter. Messages carry no state, so match their phone numbers
+        # against the CRM accounts of that state (last 10 digits)
+        state_clean = (state or "").strip()
+        if state_clean.lower() == "all":
+            state_clean = ""
+        if state_clean:
+            # Contact numbers count only when no account has that number itself,
+            # the same priority as the account mapping below
+            state_sql = text(f"""
+                SELECT {phone10_sql("a.phone")} AS phone_10
+                FROM accounts_merged a
+                WHERE {ACCOUNT_STATE_SQL} ILIKE :state
+                UNION
+                SELECT {phone10_sql("v.raw")} AS phone_10
+                FROM {CONTACT_PHONES_SQL}
+                WHERE {ACCOUNT_STATE_SQL} ILIKE :state
+                  AND {phone10_sql("v.raw")} NOT IN (
+                      SELECT {phone10_sql("phone")} FROM accounts_merged WHERE phone IS NOT NULL
+                  )
+            """)
+            state_rows = db.execute(state_sql, {"state": f"%{state_clean}%"}).fetchall()
+            state_phones = {r.phone_10 for r in state_rows if r.phone_10 and len(r.phone_10) == 10}
+            state_wa_ids = [
+                wa_id
+                for wa_id in mongo_db["messages"].distinct("customer_wa_id")
+                if "".join(filter(str.isdigit, str(wa_id)))[-10:] in state_phones
+            ]
+            filter_conditions.append({"customer_wa_id": {"$in": state_wa_ids}})
 
         mongo_query = {"$and": filter_conditions} if filter_conditions else {}
 
@@ -1497,25 +1558,80 @@ def get_broadcast_messages_list(
                 if body_comp and body_comp.get("text"):
                     template_cache[tname] = body_comp.get("text")
 
-        # Query postgres accounts_merged for matching phone_10
+        # Map each phone_10 to a CRM account (as in GST & CIBIL reports): by the
+        # account's own phone first, then by a linked contact's mobile or phone
         distinct_10 = list(set(doc_phone_10_map.values()))
         account_map: dict[str, dict[str, Any]] = {}
-        if distinct_10:
-            acc_sql = text("""
-                SELECT id, account_name, waba_interested, RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) AS phone_10
-                FROM accounts_merged
-                WHERE RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) IN :phones
-            """)
-            rows = db.execute(acc_sql, {"phones": tuple(distinct_10)}).fetchall()
+        account_columns = f"""
+            a.id, a.account_name, a.waba_interested,
+            a.phone, a.email, {ACCOUNT_STATE_SQL} AS state,
+            COALESCE(NULLIF(a.business_premise_address->>'city', ''), a.city) AS city,
+            COALESCE(NULLIF(a.business_premise_address->>'pincode', ''), a.pincode) AS pincode,
+            a.account_status, a.account_stage, a.business_status,
+            a.distributor_code, u.full_name AS owner_name
+        """
+
+        def add_account_matches(rows, via_contact: bool) -> None:
+            # Several accounts can share a phone: take one from the selected state
+            # first, then one that has a name
+            ranks: dict[str, tuple[bool, bool]] = {}
             for r in rows:
-                if r.phone_10 not in account_map or (
-                    not account_map[r.phone_10]["account_name"] and r.account_name
-                ):
-                    account_map[r.phone_10] = {
-                        "id": r.id,
-                        "account_name": r.account_name or "",
-                        "waba_interested": bool(getattr(r, "waba_interested", False)),
-                    }
+                rank = (
+                    bool(state_clean) and state_clean.lower() in (r.state or "").lower(),
+                    bool(r.account_name),
+                )
+                if r.phone_10 in ranks and rank <= ranks[r.phone_10]:
+                    continue
+                ranks[r.phone_10] = rank
+                account_map[r.phone_10] = {
+                    "id": r.id,
+                    "account_name": r.account_name or "",
+                    # The interested filter only reads account phones, so a
+                    # contact match must not mark a message as interested
+                    "waba_interested": not via_contact and bool(r.waba_interested),
+                    "matched_via": "contact" if via_contact else "account",
+                    "contact_name": r.contact_name if via_contact else None,
+                    "details": {
+                        "phone": r.phone,
+                        "email": r.email,
+                        "state": r.state,
+                        "city": r.city,
+                        "pincode": r.pincode,
+                        "account_status": r.account_status,
+                        "account_stage": r.account_stage,
+                        "business_status": r.business_status,
+                        "distributor_code": r.distributor_code,
+                        "owner_name": r.owner_name,
+                    },
+                }
+
+        if distinct_10:
+            acc_sql = text(f"""
+                SELECT {account_columns}, {phone10_sql("a.phone")} AS phone_10
+                FROM accounts_merged a
+                LEFT JOIN users u ON u.id = a.account_owner_id
+                WHERE {phone10_sql("a.phone")} IN :phones
+                ORDER BY a.id
+            """)
+            add_account_matches(
+                db.execute(acc_sql, {"phones": tuple(distinct_10)}).fetchall(),
+                via_contact=False,
+            )
+
+        remaining_10 = [p for p in distinct_10 if p not in account_map]
+        if remaining_10:
+            contact_sql = text(f"""
+                SELECT {account_columns}, {phone10_sql("v.raw")} AS phone_10,
+                       TRIM(CONCAT_WS(' ', c.first_name, c.last_name)) AS contact_name
+                FROM {CONTACT_PHONES_SQL}
+                LEFT JOIN users u ON u.id = a.account_owner_id
+                WHERE {phone10_sql("v.raw")} IN :phones
+                ORDER BY a.id, c.id
+            """)
+            add_account_matches(
+                db.execute(contact_sql, {"phones": tuple(remaining_10)}).fetchall(),
+                via_contact=True,
+            )
 
         # Query whatsapp_template_responses in PostgreSQL to map template names onto customer responses
         # Match by inbound_wamid (exact) and customer_phone (clean 10-digit)
@@ -1664,6 +1780,11 @@ def get_broadcast_messages_list(
                     "wamid": wamid_val,
                     "account_id": str(acc_info["id"]) if acc_info else None,
                     "account_name": acc_info["account_name"] if acc_info else None,
+                    "matched_via": acc_info["matched_via"] if acc_info else None,
+                    "contact_name": acc_info["contact_name"] if acc_info else None,
+                    "account_details": acc_info["details"]
+                    if acc_info and include_account_details
+                    else None,
                     "customer_name": customer_name,
                     "customer_wa_id": customer_wa_id,
                     "lead_phone": customer_wa_id,

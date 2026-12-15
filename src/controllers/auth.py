@@ -1,5 +1,6 @@
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
+from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from src.models.user import User
@@ -7,7 +8,7 @@ from src.schemas.authentication import Login
 from src.utility.utils import get_jwt_token, is_password_correct
 
 
-def validate_login(body: Login, db: Session):
+def validate_login(request:Request,body: Login, db: Session):
     email = body.email
     password = body.password
     try:
@@ -21,20 +22,34 @@ def validate_login(body: Login, db: Session):
             ):
                 raise HTTPException(status_code=401, detail="Invalid Credentials")
             else:
-                token = get_jwt_token(user.id, user.role)
-                response = JSONResponse(
-                    status_code=200, content={"message": "Login Successful"}
-                )
+                #check if the request is from web or mobile
+                request_client_type = request.headers.get("X-Client-Type")
 
-                response.set_cookie(
-                    key="token",
-                    value=token,
-                    httponly=True,
-                    secure=True,
-                    samesite="none",
-                    max_age=60 * 60 * 24 * 30,  # 30 days
-                )
-                return response
+                if request_client_type is None or request_client_type == "":
+                    raise HTTPException(status_code=400, detail="X-Client-Type header is missing")
+
+
+                elif request_client_type == "mobile":
+                    token = get_jwt_token(user.id, user.role)
+                    response = JSONResponse(status_code=200, content={"message":"Login Successful","token":token})
+
+                elif request_client_type == "web":
+                    token = get_jwt_token(user.id, user.role)
+                    response = JSONResponse(
+                        status_code=200, content={"message": "Login Successful"}
+                    )
+
+                    response.set_cookie(
+                        key="token",
+                        value=token,
+                        httponly=True,
+                        secure=True,
+                        samesite="none",
+                        max_age=60 * 60 * 24 * 30,  # 30 days
+                    )
+                else:
+                    raise HTTPException(status_code=400, detail="Invalid X-Client-Type")
+            return response
     except HTTPException as error:
         print(error)
         raise HTTPException(status_code=error.status_code, detail=error.detail)

@@ -21,6 +21,11 @@ certifi==2026.6.17
     # via
     #   httpcore
     #   httpx
+    #   requests
+cffi==2.1.1 ; platform_python_implementation != 'PyPy'
+    # via cryptography
+charset-normalizer==3.5.3
+    # via requests
 click==8.3.1
     # via
     #   beanie
@@ -29,6 +34,8 @@ colorama==0.4.6 ; sys_platform == 'win32'
     # via
     #   click
     #   uvicorn
+cryptography==51.0.1
+    # via google-auth
 dnspython==2.8.0
     # via
     #   email-validator
@@ -37,6 +44,27 @@ email-validator==2.3.0
     # via pydantic
 fastapi==0.123.0
     # via crm-backend
+google-api-core==2.46.1
+    # via
+    #   google-cloud-core
+    #   google-cloud-storage
+google-auth==2.63.6
+    # via
+    #   google-api-core
+    #   google-cloud-core
+    #   google-cloud-storage
+google-cloud-core==2.9.1
+    # via google-cloud-storage
+google-cloud-storage==3.18.1
+    # via crm-backend
+google-crc32c==1.9.1
+    # via
+    #   google-cloud-storage
+    #   google-resumable-media
+google-resumable-media==2.11.0
+    # via google-cloud-storage
+googleapis-common-protos==1.76.0
+    # via google-api-core
 greenlet==3.2.4 ; platform_machine == 'AMD64' or platform_machine == 'WIN32' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'ppc64le' or platform_machine == 'win32' or platform_machine == 'x86_64'
     # via sqlalchemy
 h11==0.16.0
@@ -54,6 +82,7 @@ idna==3.11
     #   anyio
     #   email-validator
     #   httpx
+    #   requests
 lazy-model==0.4.0
     # via beanie
 mako==1.3.10
@@ -62,10 +91,25 @@ markupsafe==3.0.3
     # via mako
 numpy==2.4.2
     # via pandas
+opentelemetry-api==1.46.1
+    # via google-api-core
 pandas==3.0.0
     # via crm-backend
+proto-plus==1.29.0
+    # via google-api-core
+protobuf==7.37.0
+    # via
+    #   google-api-core
+    #   googleapis-common-protos
+    #   proto-plus
 psycopg2-binary==2.9.11
     # via crm-backend
+pyasn1==0.6.5
+    # via pyasn1-modules
+pyasn1-modules==0.4.2
+    # via google-auth
+pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
+    # via cffi
 pydantic==2.12.5
     # via
     #   beanie
@@ -93,6 +137,10 @@ python-multipart==0.0.22
     # via crm-backend
 pyyaml==6.0.3
     # via uvicorn
+requests==2.34.2
+    # via
+    #   google-api-core
+    #   google-cloud-storage
 six==1.17.0
     # via python-dateutil
 sqlalchemy==2.0.44
@@ -108,6 +156,7 @@ typing-extensions==4.15.0
     #   alembic
     #   beanie
     #   fastapi
+    #   opentelemetry-api
     #   pydantic
     #   pydantic-core
     #   sqlalchemy
@@ -123,6 +172,8 @@ tzdata==2025.2
     #   tzlocal
 tzlocal==5.3.1
     # via apscheduler
+urllib3==2.8.1
+    # via requests
 uvicorn==0.38.0
     # via crm-backend
 uvloop==0.23.0 ; platform_python_implementation != 'PyPy' and sys_platform != 'cygwin' and sys_platform != 'win32'

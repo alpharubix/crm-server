@@ -9,10 +9,9 @@ wheels/
 crm/
 # Virtual environments
 .venv
-
 .env*
 zoho-crm-migration
-
 db.sql
 .xlsx
 .csv
+.env

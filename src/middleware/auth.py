@@ -48,11 +48,29 @@ async def authorization(request: Request, call_next):
     except Exception:
         pass
 
-    token = request.cookies.get("token")
-    if not token:
+    request_client_type = request.headers.get("X-Client-Type")
+    if not request_client_type:
+        return JSONResponse(
+            status_code=400,
+            content={"message": "X-Client-Type header is missing"},
+        )
+
+    token = None
+    if request_client_type == "mobile":
         auth_header = request.headers.get("Authorization")
         if auth_header and auth_header.startswith("Bearer "):
             token = auth_header.split(" ", 1)[1].strip()
+    elif request_client_type == "web":
+        token = request.cookies.get("token")
+        if not token:
+            auth_header = request.headers.get("Authorization")
+            if auth_header and auth_header.startswith("Bearer "):
+                token = auth_header.split(" ", 1)[1].strip()
+    else:
+        return JSONResponse(
+            status_code=400,
+            content={"message": "Invalid X-Client-Type"},
+        )
 
     if not token:
         return JSONResponse(status_code=401, content={"message": "Unauthorized Access"})

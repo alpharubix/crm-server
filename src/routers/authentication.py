@@ -2,7 +2,6 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from starlette.requests import Request
 from starlette.responses import Response
-
 from ..controllers.auth import validate_login
 from ..controllers.user import get_me
 from ..database import get_db
@@ -12,8 +11,8 @@ authentication_router = APIRouter(prefix="/auth", tags=["authentication"])
 
 
 @authentication_router.post("/login")
-def login(body: Login, db: Session = Depends(get_db)):
-    return validate_login(body, db)
+def login(request:Request,body: Login, db: Session = Depends(get_db)):
+    return validate_login(request, body, db)
 
 
 @authentication_router.post("/logout")

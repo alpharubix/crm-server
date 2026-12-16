@@ -104,7 +104,7 @@ class AccountBase(BaseModel):
     first_name: str
     last_name: str
     email: Optional[str] = None
-    phone: str = Field(..., min_length=10, max_length=15)
+    phone: Optional[str] = None
     account_name: str
 
     # Workflow & Assignment (Optional)

@@ -1,7 +1,8 @@
 import logging
 import mimetypes
 import re
-from datetime import datetime
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 from uuid import uuid4
 from fastapi import HTTPException, UploadFile
 from google.cloud.storage import Bucket
@@ -62,6 +63,22 @@ def _last_10_digits(phone_number: str) -> str | None:
     return digits[-10:] if len(digits) >= 10 else None
 
 
+def _parse_call_created_time(value: str) -> datetime:
+    try:
+        call_created_time = datetime.fromisoformat(value.strip())
+    except ValueError as error:
+        raise HTTPException(
+            status_code=422,
+            detail="created_at must be a valid ISO 8601 datetime",
+        ) from error
+
+    if call_created_time.tzinfo is None:
+        call_created_time = call_created_time.replace(
+            tzinfo=ZoneInfo("Asia/Kolkata")
+        )
+    return call_created_time.astimezone(UTC)
+
+
 def _resolve_account_id(db: Session, phone_number: str) -> int | None:
 
     normalized_account_phone = func.right(
@@ -101,7 +118,7 @@ async def sync_call_recording_controller(*,user_id: int, recording_file: UploadF
         raise HTTPException(status_code=422, detail="Call details must not be empty")
 
 
-    call_created_time = datetime.fromisoformat(created_at.strip())
+    call_created_time = _parse_call_created_time(created_at)
 
     existing_recording = (db.query(CallRecording.id).filter(CallRecording.user_id == user_id).filter(CallRecording.call_created_time == call_created_time).first())
 

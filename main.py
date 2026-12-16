@@ -82,6 +82,29 @@ try:
                 "ALTER TABLE call_recordings ADD COLUMN IF NOT EXISTS to_phone VARCHAR;"
             )
         )
+        conn.execute(
+            text(
+                """
+                DO $$
+                BEGIN
+                    IF EXISTS (
+                        SELECT 1
+                        FROM information_schema.columns
+                        WHERE table_schema = current_schema()
+                          AND table_name = 'call_recordings'
+                          AND column_name = 'call_created_time'
+                          AND data_type = 'timestamp without time zone'
+                    ) THEN
+                        ALTER TABLE call_recordings
+                        ALTER COLUMN call_created_time
+                        TYPE TIMESTAMP WITH TIME ZONE
+                        USING call_created_time AT TIME ZONE 'Asia/Kolkata';
+                    END IF;
+                END
+                $$;
+                """
+            )
+        )
         conn.commit()
 except Exception:
     pass

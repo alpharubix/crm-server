@@ -18,6 +18,7 @@ from src.routers import account as account_router
 from src.routers import account_task as account_task_router
 from src.routers import audit_log as audit_log_router
 from src.routers import contact as contact_router
+from src.routers.call_recording_sync import call_recording_router
 from src.routers import deal_task as deal_task_router
 from src.routers import project as project_router
 from src.routers import project_log as project_log_router
@@ -38,6 +39,7 @@ from src.routers.webhook import webhook_api_router
 from src.whatsapp.router import inbox_router, webhook_router
 
 from src.models.whatsapp_response import WhatsAppTemplateResponse  # noqa: F401
+from src.storage import initialize_gcs_bucket
 
 # from src.scheduler import shutdown_scheduler, start_scheduler
 
@@ -70,6 +72,39 @@ try:
                 "ALTER TABLE tickets_merged ADD COLUMN IF NOT EXISTS ticket_call_back_datetime TIMESTAMP WITH TIME ZONE;"
             )
         )
+        conn.execute(
+            text(
+                "ALTER TABLE call_recordings ADD COLUMN IF NOT EXISTS from_phone VARCHAR;"
+            )
+        )
+        conn.execute(
+            text(
+                "ALTER TABLE call_recordings ADD COLUMN IF NOT EXISTS to_phone VARCHAR;"
+            )
+        )
+        conn.execute(
+            text(
+                """
+                DO $$
+                BEGIN
+                    IF EXISTS (
+                        SELECT 1
+                        FROM information_schema.columns
+                        WHERE table_schema = current_schema()
+                          AND table_name = 'call_recordings'
+                          AND column_name = 'call_created_time'
+                          AND data_type = 'timestamp without time zone'
+                    ) THEN
+                        ALTER TABLE call_recordings
+                        ALTER COLUMN call_created_time
+                        TYPE TIMESTAMP WITH TIME ZONE
+                        USING call_created_time AT TIME ZONE 'Asia/Kolkata';
+                    END IF;
+                END
+                $$;
+                """
+            )
+        )
         conn.commit()
 except Exception:
     pass
@@ -85,6 +120,17 @@ from contextlib import asynccontextmanager
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    gcs_client = None
+    gcs_bucket_name = os.getenv("GCS_BUCKET_NAME")
+    if gcs_bucket_name:
+        gcs_client, app.state.call_recordings_bucket = initialize_gcs_bucket(
+            gcs_bucket_name
+        )
+        logger.info("Connected to the call recordings GCS bucket.")
+    else:
+        app.state.call_recordings_bucket = None
+        logger.warning("Call recording storage disabled: GCS_BUCKET_NAME is not set.")
+
     # Startup actions
     try:
         from src.database import connect_whatsapp_db
@@ -101,6 +147,8 @@ async def lifespan(app: FastAPI):
         await close_whatsapp_db()
     except Exception:
         pass
+    if gcs_client is not None:
+        gcs_client.close()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -132,6 +180,7 @@ app.include_router(account_router.router)
 app.include_router(account_task_router.router)
 app.include_router(deal_task_router.router)
 app.include_router(contact_router.router)
+app.include_router(call_recording_router)
 app.include_router(user_router.router)
 app.include_router(authentication_router)
 app.include_router(notes_router)

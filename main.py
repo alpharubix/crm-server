@@ -72,6 +72,16 @@ try:
                 "ALTER TABLE tickets_merged ADD COLUMN IF NOT EXISTS ticket_call_back_datetime TIMESTAMP WITH TIME ZONE;"
             )
         )
+        conn.execute(
+            text(
+                "ALTER TABLE call_recordings ADD COLUMN IF NOT EXISTS from_phone VARCHAR;"
+            )
+        )
+        conn.execute(
+            text(
+                "ALTER TABLE call_recordings ADD COLUMN IF NOT EXISTS to_phone VARCHAR;"
+            )
+        )
         conn.commit()
 except Exception:
     pass

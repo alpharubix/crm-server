@@ -76,18 +76,7 @@ def _resolve_account_id(db: Session, phone_number: str) -> int | None:
     return match[0] if match else None
 
 
-async def sync_call_recording_controller(
-    *,
-    user_id: int,
-    recording_file: UploadFile | None,
-    to_phone: str,
-    from_phone: str,
-    call_type: str,
-    created_at: str,
-    call_duration: str,
-    service_provider: str,
-    db: Session,
-    bucket: Bucket,
+async def sync_call_recording_controller(*,user_id: int, recording_file: UploadFile | None,to_phone: str,from_phone: str,call_type: str, created_at: str,call_duration: str,service_provider: str,db: Session,bucket: Bucket,
 ):
     if recording_file is None or not recording_file.filename:
         raise HTTPException(status_code=400, detail="File not provided")
@@ -97,10 +86,7 @@ async def sync_call_recording_controller(
     content_type = (recording_file.content_type or "").lower()
     if extension not in AUDIO_EXTENSIONS and not content_type.startswith("audio/"):
         raise HTTPException(status_code=415, detail="Unsupported audio file type")
-    if content_type and not (
-        content_type.startswith("audio/")
-        or content_type == "application/octet-stream"
-    ):
+    if content_type and not (content_type.startswith("audio/")or content_type == "application/octet-stream"):
         raise HTTPException(status_code=415, detail="Unsupported audio file type")
 
     required_values = {
@@ -114,13 +100,13 @@ async def sync_call_recording_controller(
     if any(not value or not value.strip() for value in required_values.values()):
         raise HTTPException(status_code=422, detail="Call details must not be empty")
 
-    try:
-        call_created_time = datetime.fromisoformat(created_at.strip())
-    except ValueError:
-        raise HTTPException(
-            status_code=422,
-            detail="created_at must be a valid ISO 8601 datetime",
-        )
+
+    call_created_time = datetime.fromisoformat(created_at.strip())
+
+    existing_recording = (db.query(CallRecording.id).filter(CallRecording.user_id == user_id).filter(CallRecording.call_created_time == call_created_time).first())
+
+    if existing_recording:
+        return JSONResponse(status_code=400,content={"message": "Call already synced"})
 
     if _last_10_digits(to_phone) is None or _last_10_digits(from_phone) is None:
         raise HTTPException(status_code=422, detail="Invalid call phone number")
@@ -159,6 +145,8 @@ async def sync_call_recording_controller(
         user_id=user_id,
         account_id=account_id,
         recording_path=recording_path,
+        from_phone=from_phone.strip(),
+        to_phone=to_phone.strip(),
         call_type=call_type.strip(),
         call_created_time=call_created_time,
         call_duration=call_duration.strip(),

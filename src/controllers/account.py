@@ -40,28 +40,16 @@ def create_account(
     db: Session, data: AccountBase, user_id: int, user_role: str
 ) -> Account:
     existing_account = db.query(Account).filter(
-        (Account.email == data.email) |
         (Account.phone == data.phone)
     ).first()
 
     if existing_account:
-        email_exists = existing_account.email == data.email
         phone_exists = existing_account.phone == data.phone
 
-        if email_exists and phone_exists:
-            raise HTTPException(
-                status_code=400,
-                detail="Email and Phone Number already exist"
-            )
-        elif phone_exists:
+        if phone_exists:
             raise HTTPException(
                 status_code=400,
                 detail="Phone Number already exists"
-            )
-        else:
-            raise HTTPException(
-                status_code=400,
-                detail="Email already exists"
             )
 
     account_data = data.model_dump()

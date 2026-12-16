@@ -39,20 +39,19 @@ from ..schemas.account import AccountBase
 def create_account(
     db: Session, data: AccountBase, user_id: int, user_role: str
 ) -> Account:
-    existing_account = db.query(Account).filter(
-        (Account.phone == data.phone)
-    ).first()
+    if data.phone:
+        existing_account = db.query(Account).filter(
+            Account.phone == data.phone
+        ).first()
 
-    if existing_account:
-        phone_exists = existing_account.phone == data.phone
-
-        if phone_exists:
+        if existing_account:
             raise HTTPException(
                 status_code=400,
                 detail="Phone Number already exists"
             )
 
     account_data = data.model_dump()
+    account_data["phone"] = account_data.get("phone") or ""
     account_data["created_by_id"] = user_id
     account_data["assignment_date"] = datetime.now(UTC)
 

@@ -40,6 +40,7 @@ def list_job_requirements(
     mongodb=Depends(get_mongodb),
     business_vertical: Optional[str] = None,
     position_type: Optional[str] = None,
+    include_notes: bool = True,
 ):
     return repo.get_all_job_requirements(
         request=request,
@@ -52,7 +53,8 @@ def list_job_requirements(
         hiring_location_city=hiring_location_city,
         tentative_joining_date=tentative_joining_date,
         business_vertical=business_vertical,
-        position_type=position_type
+        position_type=position_type,
+        include_notes=include_notes,
     )
 
 
@@ -108,6 +110,8 @@ def list_candidates(
     industry: Optional[str] = None,
     assignee_id: Optional[int] = None,
     phone_no: Optional[str] = None,
+    limit: Optional[int] = None,
+    slim: bool = False,
     db: Session = Depends(get_db),
     mongodb=Depends(get_mongodb),
 ):
@@ -124,6 +128,8 @@ def list_candidates(
         industry=industry,
         assignee_id=assignee_id,
         phone_no=phone_no,
+        limit=limit,
+        slim=slim,
     )
 
 

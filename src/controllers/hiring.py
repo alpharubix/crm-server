@@ -4,11 +4,13 @@ from typing import Any, Dict, Optional
 
 from fastapi import HTTPException
 from sqlalchemy import and_, or_
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, load_only, selectinload
 from starlette.requests import Request
 
 from src.controllers.notes import get_notes
 from src.models.hiring import Candidate, JobRequirement
+
+MAX_PAGE_LIMIT = 1000
 
 # ── ID Precision Fix Helper ──────────────────────────────────────
 
@@ -142,6 +144,7 @@ def get_all_job_requirements(
     tentative_joining_date: Optional[str] = None,
     position_type: Optional[str] = None,
     business_vertical: Optional[str] = None,
+    include_notes: bool = True,
 ):
     limit = 30
     offset = (page - 1) * limit
@@ -190,7 +193,9 @@ def get_all_job_requirements(
         )
 
         serialized_data = []
-        if len(data) != 0:
+        if len(data) != 0 and not include_notes:
+            serialized_data.append(stringify_ids(data[0]))
+        elif len(data) != 0:
             jr: JobRequirement = data[0]
             note_pairs = []
 
@@ -334,8 +339,11 @@ def get_all_candidates(
     assignee_id: Optional[int] = None,
     job_requirement_id: Optional[int] = None,
     phone_no: Optional[str] = None,
+    limit: Optional[int] = None,
+    slim: bool = False,
 ):
-    limit = 30
+    # Default page size stays 30; callers (e.g. the pipeline board) can ask for more.
+    limit = min(max(limit, 1), MAX_PAGE_LIMIT) if limit else 30
     offset = (page - 1) * limit
     filters = []
     single_id_request = False
@@ -411,15 +419,39 @@ def get_all_candidates(
             else db.query(Candidate)
         )
         total_data_size = base_query.count()
-        data_records = (
-            base_query.order_by(Candidate.created_time.desc())
-            .offset(offset)
-            .limit(limit)
-            .all()
-        )
+        list_query = base_query.order_by(Candidate.created_time.desc())
+        if slim:
+            # Only the columns the pipeline board cards render.
+            list_query = list_query.options(
+                load_only(
+                    Candidate.id,
+                    Candidate.job_requirement_id,
+                    Candidate.candidate_name,
+                    Candidate.candidate_status,
+                    Candidate.location_city,
+                    Candidate.work_experience,
+                )
+            )
+        data_records = list_query.offset(offset).limit(limit).all()
+
+        if slim:
+            slim_cols = [
+                "id",
+                "job_requirement_id",
+                "candidate_name",
+                "candidate_status",
+                "location_city",
+                "work_experience",
+            ]
+            serialized = [
+                {k: getattr(r, k) for k in slim_cols} for r in data_records
+            ]
+            data_out = stringify_ids(serialized)
+        else:
+            data_out = stringify_ids(data_records)
 
         return {
-            "data": stringify_ids(data_records),
+            "data": data_out,
             "page_info": {
                 "page": page,
                 "total_pages": math.ceil(total_data_size / limit)

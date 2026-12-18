@@ -39,7 +39,7 @@ from src.routers.webhook import webhook_api_router
 from src.whatsapp.router import inbox_router, webhook_router
 
 from src.models.whatsapp_response import WhatsAppTemplateResponse  # noqa: F401
-from src.storage import initialize_gcs_bucket
+from src.storage import initialize_gcs_bucket,initialize_gcs_using_json_key
 
 # from src.scheduler import shutdown_scheduler, start_scheduler
 
@@ -123,15 +123,13 @@ async def lifespan(app: FastAPI):
     gcs_client = None
     gcs_bucket_name = os.getenv("GCS_BUCKET_NAME")
     if gcs_bucket_name:
-        gcs_client, app.state.call_recordings_bucket = initialize_gcs_bucket(
-            gcs_bucket_name
-        )
+        gcs_client, app.state.call_recordings_bucket = initialize_gcs_using_json_key(gcs_bucket_name)
         logger.info("Connected to the call recordings GCS bucket.")
     else:
         app.state.call_recordings_bucket = None
         logger.warning("Call recording storage disabled: GCS_BUCKET_NAME is not set.")
 
-    # Startup actions
+    #Startup actions
     try:
         from src.database import connect_whatsapp_db
         await connect_whatsapp_db()
@@ -230,4 +228,3 @@ if __name__ == "__main__":
         ws="websockets",
     )
 
-# Tes

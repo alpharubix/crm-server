@@ -160,6 +160,7 @@ def get_all_contacts(
                 Contact.last_name,
                 Contact.email,
                 Contact.mobile,
+                Contact.designation,
                 Contact.city,
                 Contact.owner_id,
             )

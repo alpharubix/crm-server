@@ -123,7 +123,7 @@ async def lifespan(app: FastAPI):
     gcs_client = None
     gcs_bucket_name = os.getenv("GCS_BUCKET_NAME")
     if gcs_bucket_name:
-        gcs_client, app.state.call_recordings_bucket = initialize_gcs_using_json_key(gcs_bucket_name)
+        gcs_client, app.state.call_recordings_bucket = initialize_gcs_bucket(gcs_bucket_name)
         logger.info("Connected to the call recordings GCS bucket.")
     else:
         app.state.call_recordings_bucket = None

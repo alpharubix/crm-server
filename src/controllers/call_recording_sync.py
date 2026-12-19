@@ -194,7 +194,7 @@ async def sync_call_recording_controller(*,user_id: int, recording_file: UploadF
     )
 
 
-async def fetch_call_recordings(*,page:int,limit,user_role:str,user_id:str="",account_name:str="",call_type:str="",period_from:str="",period_to="",service_provider:str="",db:Session):
+async def fetch_call_recordings(*,page:int,limit,user_role:str,user_id:str="",account_name:str="",call_type:str="",period_from:str="",period_to="",service_provider:str="",account_id:str="",db:Session):
     try:
         # check for thr user role allow only if the user has permission to access this end point
         if user_role not in ("super_admin", "admin"):
@@ -207,9 +207,11 @@ async def fetch_call_recordings(*,page:int,limit,user_role:str,user_id:str="",ac
             #get the account_names
             account_id_list = db.query(Account.id).filter(Account.account_name.ilike(f"%{account_name}%")).limit(10).all()
             parsed_account_id = []
-            for account_id in account_id_list:
-                parsed_account_id.append(account_id[0])
+            for matched_row in account_id_list:
+                parsed_account_id.append(matched_row[0])
             filters.append(Account.id.in_(list(parsed_account_id)))
+        if account_id:
+            filters.append(CallRecording.account_id == int(account_id))
         if user_id:
             filters.append(CallRecording.user_id == int(user_id))
         if call_type:
@@ -231,7 +233,7 @@ async def fetch_call_recordings(*,page:int,limit,user_role:str,user_id:str="",ac
             .filter(*filters)
             .order_by(CallRecording.call_created_time.desc())
             .offset(offset)
-            .limit(page_limit)
+            .limit(limit)
             .all()
         )
         for recording, account_name in response:

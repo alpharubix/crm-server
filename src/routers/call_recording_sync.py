@@ -37,9 +37,9 @@ async def call_recording_sync(
     )
 
 @call_recording_router.get("/")
-async def get_call_recordings(request:Request,page:int=1,limit:int=20,user_id:str="",account_name:str="",call_type:str="",from_period:str="",to_period="",service_provider:str="",db: Session = Depends(get_db)):
+async def get_call_recordings(request:Request,page:int=1,limit:int=20,user_id:str="",account_name:str="",call_type:str="",from_period:str="",to_period="",service_provider:str="",account_id:str="",db: Session = Depends(get_db)):
     user_role = request.state.role
-    return await fetch_call_recordings(page=page, limit=limit, user_role=user_role,period_from=from_period,period_to=to_period, user_id=user_id, account_name=account_name, call_type=call_type, service_provider=service_provider, db=db)
+    return await fetch_call_recordings(page=page, limit=limit, user_role=user_role,period_from=from_period,period_to=to_period, user_id=user_id, account_name=account_name, call_type=call_type, service_provider=service_provider, account_id=account_id, db=db)
 
 
 @call_recording_router.post("/file")

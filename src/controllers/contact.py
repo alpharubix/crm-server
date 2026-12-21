@@ -36,6 +36,7 @@ def create_contact(db: Session, data: ContactBase, user_id: int, user_role: str)
         country=data.country,
         pincode=data.pincode,
         custom_fields=data.custom_fields,
+        social_media_details=data.social_media_details,
     )
     db.add(new_contact)
     db.commit()
@@ -190,6 +191,16 @@ def update_contacts(request: Request, contact_id: int, body: dict, db: Session):
             raise HTTPException(status_code=404, detail={"msg": "No Contact found"})
 
         for key, value in body.items():
+            if key == "social_media_details":
+                if not isinstance(value, dict):
+                    raise HTTPException(
+                        status_code=422,
+                        detail={"msg": "social_media_details must be an object"},
+                    )
+                details = dict(contact.social_media_details or {})
+                details.update(value)
+                contact.social_media_details = details
+                continue
             if value == "" or value is None:
                 setattr(contact, key, None)
             elif hasattr(contact, key):

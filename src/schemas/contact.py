@@ -1,7 +1,14 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, ConfigDict, EmailStr, field_serializer, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    field_serializer,
+    field_validator,
+)
 
 from src.controllers.notes import IST
 from src.schemas.user import UserResponseAccount
@@ -36,6 +43,7 @@ class ContactBase(BaseModel):
 
     # Flexible Fields (JSONB)
     custom_fields: Dict[str, Any] = {}
+    social_media_details: Dict[str, Any] = Field(default_factory=dict)
 
 
 
@@ -79,6 +87,7 @@ class ContactResponse(BaseModel):
 
     # Flexible Fields
     custom_fields: Dict[str, Any] = {}
+    social_media_details: Dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("id", mode="before")
     @classmethod

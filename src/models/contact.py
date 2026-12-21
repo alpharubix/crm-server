@@ -1,4 +1,4 @@
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String
+from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, text
 from sqlalchemy.dialects.mysql import BIGINT
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
@@ -42,6 +42,9 @@ class Contact(Base):
 
     # Flexible Fields
     custom_fields = Column(JSONB, default={}, nullable=False)
+    social_media_details = Column(
+        JSONB, default=dict, server_default=text("'{}'::jsonb"), nullable=False
+    )
 
     # System Audit
     created_by_id = Column(BIGINT, ForeignKey("users.id"), nullable=True)

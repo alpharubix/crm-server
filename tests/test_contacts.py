@@ -29,7 +29,14 @@ def test_contacts_lifecycle(auth_client, test_user):
         "state": "Maharashtra",
         "country": "India",
         "pincode": "400001",
-        "custom_fields": {"linkedin": "linkedin.com/in/johndoe"}
+        "custom_fields": {"linkedin": "linkedin.com/in/johndoe"},
+        "social_media_details": {
+            "alternative_phone": "9876543210",
+            "linkedin_url": "https://linkedin.com/in/johndoe",
+            "instagram_url": "https://instagram.com/johndoe",
+            "facebook_url": "https://facebook.com/johndoe",
+            "alternative_email_1": "john.alt@example.com",
+        },
     }
     create_response = auth_client.post("/contacts", json=contact_payload)
     assert create_response.status_code == 200
@@ -43,6 +50,10 @@ def test_contacts_lifecycle(auth_client, test_user):
     contact_id = contact_data["id"]
     assert contact_data["first_name"] == "John"
     assert contact_data["last_name"] == "Doe"
+    assert (
+        contact_data["social_media_details"]
+        == contact_payload["social_media_details"]
+    )
 
     # 3. List all contacts and verify the created contact exists in the response
     list_response = auth_client.get("/contacts")
@@ -61,12 +72,17 @@ def test_contacts_lifecycle(auth_client, test_user):
     assert fetched_contact["id"] == str(contact_id)
     assert fetched_contact["parent_account"] is not None
     assert fetched_contact["parent_account"]["id"] == str(account_id)
+    assert (
+        fetched_contact["social_media_details"]
+        == contact_payload["social_media_details"]
+    )
 
     # 5. Update the contact details
     update_payload = {
         "first_name": "Johnny",
         "designation": "Director",
-        "city": "Pune"
+        "city": "Pune",
+        "social_media_details": {"alternative_phone": "9000011111"},
     }
     update_response = auth_client.put(f"/contacts/{contact_id}", json=update_payload)
     assert update_response.status_code == 200
@@ -76,3 +92,7 @@ def test_contacts_lifecycle(auth_client, test_user):
     assert updated_contact["first_name"] == "Johnny"
     assert updated_contact["designation"] == "Director"
     assert updated_contact["city"] == "Pune"
+    assert updated_contact["social_media_details"] == {
+        **contact_payload["social_media_details"],
+        "alternative_phone": "9000011111",
+    }

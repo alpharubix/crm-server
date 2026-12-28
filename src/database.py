@@ -129,6 +129,13 @@ def get_whatsapp_db():
     return _async_client["crm_dev"]
 
 
+def get_tracking_db():
+    global _async_client
+    if _async_client is None:
+        _async_client = AsyncMongoClient(settings.MONGODB_URI)
+    return _async_client["employee_trackee"]
+
+
 async def close_whatsapp_db() -> None:
     global _async_client
     if _async_client is not None:

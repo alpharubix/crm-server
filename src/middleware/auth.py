@@ -8,7 +8,7 @@ from src.utility.utils import get_decoded_jwt_token
 
 async def authorization(request: Request, call_next):
     # Bypass OPTIONS and Public Routes
-    public_paths = ["/auth/login", "/", "/docs", "/openapi.json", ""]
+    public_paths = ["/auth/login", "/", "/docs", "/openapi.json", "","/tracking/attendance"]
 
     if (
         request.method == "OPTIONS"

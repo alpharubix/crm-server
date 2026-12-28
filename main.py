@@ -15,6 +15,7 @@ from sqlalchemy import text
 
 from src.database import Base, engine
 from src.routers import account as account_router
+from src.routers.tracking_router import tracking_router
 from src.routers import account_task as account_task_router
 from src.routers import audit_log as audit_log_router
 from src.routers import contact as contact_router
@@ -199,7 +200,7 @@ app.include_router(tele_crm_router.router, prefix="/tele-crm")
 app.include_router(webhook_router)
 app.include_router(inbox_router)
 app.include_router(gst_cibil_router)
-
+app.include_router(tracking_router)  # Include the tracking router
 
 @app.get("/")
 def test():

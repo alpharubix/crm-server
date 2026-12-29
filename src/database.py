@@ -114,6 +114,16 @@ async def init_whatsapp_indexes(db) -> None:
         name="uq_template_language",
     )
 
+    # 4. Attendance indexes
+    await db.attendance.create_index(
+        [
+            ("user_id", ASCENDING),
+            ("date", ASCENDING),
+        ],
+        unique=True,
+        name="uq_user_date_attendance",
+    )
+
 
 async def connect_whatsapp_db():
     client = await get_async_mongo_client()
@@ -122,17 +132,18 @@ async def connect_whatsapp_db():
     return db
 
 
-def get_whatsapp_db():
+async def get_whatsapp_db():
     global _async_client
     if _async_client is None:
         _async_client = AsyncMongoClient(settings.MONGODB_URI)
     return _async_client["crm_dev"]
 
 
-def get_tracking_db():
+async def get_tracking_db():
     global _async_client
     if _async_client is None:
         _async_client = AsyncMongoClient(settings.MONGODB_URI)
+    await init_whatsapp_indexes(_async_client["employee_trackee"])
     return _async_client["employee_trackee"]
 
 

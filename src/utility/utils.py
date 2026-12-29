@@ -1,3 +1,4 @@
+import math
 import secrets
 import string
 from datetime import datetime
@@ -140,5 +141,29 @@ def get_ticket_headers():
 def str_to_date(date: str):
     return datetime.strptime(date, "%d-%m-%Y")
 
+def validate_coordinates(coordinates):
+
+    if not isinstance(coordinates,(list,tuple)):
+        return False
+
+    if len(coordinates)!=2:
+        return False
+    try:
+        latitude = float(coordinates[0])
+        longitude = float(coordinates[1])
+
+    except(TypeError,ValueError):
+        return False
+
+    if not math.isfinite(latitude) or not math.isfinite(longitude):
+        return False
+
+    if not -90 <=latitude <= 90:
+        return False
+
+    if not -180 <= longitude <=180:
+        return False
+
+    return True
 
 

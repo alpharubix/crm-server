@@ -93,6 +93,7 @@ async def resolve_and_save_place(
                 field_name,
                 attendance_id
             )
+            
 
     except Exception:
         logger.exception(
@@ -116,13 +117,13 @@ async def attendance(request: Request, background_tasks,db):
             content={"message": "Request body must be a JSON object."},
         )
 
-    required_fields = ["user_id"]
-    for field in required_fields:
-        if data.get(field) is None or data.get(field) == "":
-            return JSONResponse(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                content={"message": f"Missing required field: {field}"},
-            )
+    # required_fields = ["user_id"]
+    # for field in required_fields:
+    #     if data.get(field) is None or data.get(field) == "":
+    #         return JSONResponse(
+    #             status_code=status.HTTP_400_BAD_REQUEST,
+    #             content={"message": f"Missing required field: {field}"},
+    #         )
 
     attendance_type = (request.query_params.get("attendance_type") or "").lower()
 
@@ -133,16 +134,21 @@ async def attendance(request: Request, background_tasks,db):
         )
 
     #Attendance API Payload 
-    user_id = data.get("user_id")
+    # user_id = data.get("user_id")
+    user_id = request.state.user_id  # Use the user_id from the request state set by the middleware
+    user_id = str(user_id)  # Ensure user_id is a string
     # date_id = data.get("date_id")
 
-    today = datetime.now(INDIAN_TIMEZONE).date().isoformat()
+    today = datetime.now(INDIAN_TIMEZONE).replace(
+    hour=0,
+    minute=0,
+    second=0,
+    microsecond=0
+)
     now = datetime.now(timezone.utc)
 
     login_coordinates = None
     logout_coordinates = None
-
-    
 
     #for login 
     if attendance_type == "login":
@@ -169,7 +175,7 @@ async def attendance(request: Request, background_tasks,db):
                     "message":"Invalid Login coordinates . Expected [latitude,longitude]"
                 }
             )
-            # login_place = await get_location_from_coordinates(*login_coordinates)
+        # login_place = await get_location_from_coordinates(*login_coordinates)
         login_coordinates = [
             float(login_coordinates[0]),
             float(login_coordinates[1])
@@ -204,12 +210,12 @@ async def attendance(request: Request, background_tasks,db):
                 "login_at":now,
 
                 "movements":[
-                    {
-                        "latitude":login_coordinates[0],
-                        "longitude":login_coordinates[1],
-                        "timestamp":now,
-                        "distance_meters":0.0
-                    }
+                    # {
+                    #     "latitude":login_coordinates[0],
+                    #     "longitude":login_coordinates[1],
+                    #     "timestamp":now,
+                    #     "distance_meters":0.0
+                    # }
                 ],
                 "last_location":{
                     "latitude":login_coordinates[0],
@@ -256,7 +262,12 @@ async def attendance(request: Request, background_tasks,db):
         )
         return JSONResponse(
             status_code=status.HTTP_201_CREATED,
-            content={"message": "Attendance recorded successfully."},
+            content={
+                "message": "Attendance recorded successfully.",
+                "data": {
+                    "login_place": None,
+                },
+            },
         )
 
 
@@ -367,61 +378,98 @@ async def attendance(request: Request, background_tasks,db):
 
     
 """TRACKING API """
-async def register_movements(request:Request,day_id:str,db,background_tasks:BackgroundTask):
+async def register_movements(request:Request,db,background_tasks:BackgroundTask):
     try:
         body = await request.json()
         q_params = request.query_params
         
-        user_id = body.get("user_id")
+        # user_id = body.get("user_id")
+        user_id = request.state.user_id
+        user_id = str(user_id)  # Use the user_id from the request state set by the middleware
         distance_meters = body.get("distance_meters")
         latitude = body.get("latitude")
         longitude = body.get("longitude")
-
-        day_id = q_params.get("day_id")
-        day_id = ObjectId(day_id)
+        date = datetime.now(INDIAN_TIMEZONE).replace(
+            hour=0,
+            minute=0,
+            second=0,
+            microsecond=0
+        )
+        # date_id = q_params.get("date_id")
+        # date_id = ObjectId(date_id)
 
         
         user_logged_in = await db.attendance.find_one({
             "user_id":user_id,
-            "day_id":day_id,
+            # "date_id":date_id,
             "login_status":True,
-            "logout_status":False
+            # "logout_status":False,
+            "date":date
             # "logout_status" :{"$in":[False,None]}
         })
+
 
         if user_logged_in is None:
             return JSONResponse(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 content={"message":"User has not logged in for the day"}
             )
+        user_logout_status = user_logged_in.get("logout_status",{})
+
+        if user_logout_status is True:
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={"message":"User has already logged out for the day"}
+            )
         else:
+            date_id = user_logged_in["_id"]
+            tracking_record = await db.tracking.find_one({
+                "user_id":user_id,
+                "date_id":date_id,
+                "login_status":True,
+                "logout_status":False
+            })
+
+            if tracking_record is None:
+                return JSONResponse(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    content={"message":"Tracking record not found for the user"}
+                )
+            
             now = datetime.now(timezone.utc)
+            last_location = tracking_record.get("last_location", {})
+
+            if not last_location:
+                return JSONResponse(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    content={"message":"Last location not found in tracking record"}
+                )
+            from_latitude = last_location.get("latitude")
+            from_longitude = last_location.get("longitude")
+            distance_meters = float(distance_meters) if distance_meters is not None else 0.0
 
             movement = {
-                "latitude":latitude,
-                "longitude":longitude,
-                "distance_meters":distance_meters,
-                "time_stamp":now
+               "from":{
+                   "latitude":from_latitude,
+                   "longitude":from_longitude
+               },
+                "to":{
+                     "latitude":latitude,
+                     "longitude":longitude
+                },
+                 "distance_meters":distance_meters,
+                 "timestamp":now
             }
-            # tracking_record = {
-            #     "user_id":user_id,
-            #     "day_id":day_id,
-            #     "date":user_logged_in["date"],
-            #     "login_status":True,
-            #     "login_at":user_logged_in["login_at"],
-            #     "last_location":{
-            #         "from_loc":from_loc,
-            #         "to_loc":to_loc,
-            #         "distance_meters":distance_meters,
-            #         "time_stamp":now
-            #     }
-            # }
+            
 
             register_movement_result = await db.tracking.update_one(
                 {
+                    "_id":tracking_record["_id"],
                     "user_id":user_id,
-                    "day_id":day_id,
-                    "logout_status":False
+                    "date_id":date_id,
+                    "login_status":True,
+                    "logout_status":False,
+                    "last_location.timestamp":last_location.get("timestamp"),
                 },
                 {
                     "$push":{
@@ -431,7 +479,6 @@ async def register_movements(request:Request,day_id:str,db,background_tasks:Back
                         "last_location":{
                             "latitude":latitude,
                             "longitude":longitude,
-                            "distance_meters":distance_meters,
                             "timestamp":now,
                         },
                     },
@@ -443,6 +490,81 @@ async def register_movements(request:Request,day_id:str,db,background_tasks:Back
                 
             )
 
+            if register_movement_result.matched_count == 0:
+                return JSONResponse(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    content={"message":"Failed to register movement. No matching tracking record found."}
+                )
+
+            return JSONResponse(
+                status_code=status.HTTP_200_OK,
+                content={"message":"Movement registered successfully."}
+            )
+
 
     except Exception as e:
         raise
+
+
+async def get_attendance_places(request: Request, db):
+    """Fetch login_place and logout_place for the authenticated user's attendance."""
+    user_id = str(request.state.user_id)
+    date_param = request.query_params.get("date")
+
+    if date_param:
+        try:
+            target_date = datetime.strptime(date_param, "%Y-%m-%d").replace(
+                tzinfo=INDIAN_TIMEZONE
+            )
+        except ValueError:
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={"message": "Invalid date format. Expected YYYY-MM-DD."},
+            )
+    else:
+        target_date = datetime.now(INDIAN_TIMEZONE).replace(
+            hour=0,
+            minute=0,
+            second=0,
+            microsecond=0,
+        )
+
+    attendance_record = await db.attendance.find_one(
+        {"user_id": user_id, "date": target_date},
+        {
+            "_id": 1,
+            "date": 1,
+            "login_place": 1,
+            "logout_place": 1,
+            "logout_status": 1,
+        },
+    )
+
+    if not attendance_record:
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND,
+            content={"message": "No attendance record found for the specified date."},
+        )
+
+    login_place = attendance_record.get("login_place")
+    logout_place = attendance_record.get("logout_place")
+    logout_status = bool(attendance_record.get("logout_status"))
+
+    return JSONResponse(
+        status_code=status.HTTP_200_OK,
+        content={
+            "message": "Attendance places fetched successfully.",
+            "data": {
+                "attendance_id": str(attendance_record["_id"]),
+                "date": target_date.strftime("%Y-%m-%d"),
+                "login_place": login_place,
+                "login_place_status": "resolved" if login_place is not None else "pending",
+                "logout_place": logout_place,
+                "logout_place_status": (
+                    "resolved"
+                    if logout_place is not None
+                    else ("pending" if logout_status else "not_logged_out")
+                ),
+            },
+        },
+    )
